@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8">
+    <title>Lab</title>
+    
+
+  </head>
+    
+  <body>
+  <!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Laberinto Abismo</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap');
+
+        body {
+            font-family: 'Courier Prime', monospace;
+            background-color: #050505;
+            color: #ccc;
+            overflow: hidden;
+            touch-action: none;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            width: 100vw;
+        }
+
+        #game-border {
+            position: relative;
+            padding: 4px;
+            border: 1px solid #444;
+            box-shadow: 0 0 40px rgba(0, 0, 0, 0.8);
+            background: #000;
+        }
+
+        canvas {
+            display: block;
+            background-color: #000;
+        }
+
+        /* UI Minimalista */
+        .hud {
+            width: 100%;
+            max-width: 600px;
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            padding: 0 10px;
+            font-size: 0.9rem;
+            color: #666;
+        }
+
+        .hud strong {
+            color: #fff;
+        }
+
+        /* Overlay */
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.95);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.5s;
+        }
+        #overlay.active {
+            opacity: 1;
+            pointer-events: all;
+        }
+
+        .btn-reset {
+            background: #fff;
+            color: #000;
+            border: none;
+            padding: 12px 30px;
+            font-family: inherit;
+            font-weight: bold;
+            cursor: pointer;
+            margin-top: 20px;
+        }
+        .btn-reset:active { transform: scale(0.95); }
+
+        .hint-text {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            text-align: center;
+            font-size: 0.75rem;
+            color: #333;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="hud">
+        <div>ZONA: <strong id="level-disp">1</strong></div>
+        <div>DISTANCIA: <span id="dist-disp">0</span></div>
+    </div>
+
+    <div id="game-border">
+        <canvas id="gameCanvas"></canvas>
+        
+        <div id="overlay">
+            <h1 class="text-3xl font-bold text-white mb-2">SALIDA ENCONTRADA</h1>
+            <p class="text-sm text-gray-500">GENERANDO NUEVO SECTOR...</p>
+            <button id="next-btn" class="btn-reset">CONTINUAR</button>
+        </div>
+    </div>
+
+    <div class="hint-text">
+        ENCUENTRA LA SALIDA. ESTÁ EN EL PUNTO MÁS LEJANO.
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const levelDisp = document.getElementById('level-disp');
+        const distDisp = document.getElementById('dist-disp');
+        const overlay = document.getElementById('overlay');
+        const nextBtn = document.getElementById('next-btn');
+
+        let level = 1;
+        let cols, rows, size;
+        let grid = [];
+        let player = { col: 0, row: 0 };
+        let goal = { col: 0, row: 0 };
+        let isGameActive = false;
+        
+        // Configuración de dificultad
+        // Vision muy baja para obligar a acercarse a las paredes
+        const VISION_RADIUS = 1.4; 
+
+        class Cell {
+            constructor(c, r) {
+                this.c = c;
+                this.r = r;
+                // Walls: [Top, Right, Bottom, Left]
+                this.walls = [true, true, true, true];
+                this.visited = false; // Para generación
+                this.visible = false; // Para renderizado
+                this.distanceFromStart = -1; // Para calcular la salida más lejana
+            }
+        }
+
+        function init() {
+            // Ajustar tamaño
+            const maxSize = Math.min(window.innerWidth - 30, window.innerHeight - 150);
+            
+            // Dificultad base: 15x15 y sube
+            const baseGrid = 15;
+            const extra = (level - 1) * 4;
+            
+            cols = baseGrid + extra;
+            rows = baseGrid + extra;
+            
+            // Tamaño de celda dinámico, pero con un mínimo para que sea jugable
+            size = Math.floor(maxSize / cols);
+            // Evitar que sean demasiado pequeños en móviles
+            if (size < 10) size = 10; 
+
+            canvas.width = cols * size;
+            canvas.height = rows * size;
+
+            // Reset
+            grid = [];
+            isGameActive = true;
+            overlay.classList.remove('active');
+            
+            // 1. Crear Grid
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    grid.push(new Cell(c, r));
+                }
+            }
+
+            // 2. Generar Laberinto (Recursive Backtracker)
+            // Este algoritmo crea pasillos largos ("rivers") naturalmente
+            let stack = [];
+            let current = grid[0];
+            current.visited = true;
+            stack.push(current);
+
+            while (stack.length > 0) {
+                current = stack[stack.length - 1];
+                let neighbors = getUnvisitedNeighbors(current);
+
+                if (neighbors.length > 0) {
+                    // Elegir vecino random
+                    let next = neighbors[Math.floor(Math.random() * neighbors.length)];
+                    next.visited = true;
+                    stack.push(next);
+                    removeWalls(current, next);
+                } else {
+                    stack.pop();
+                }
+            }
+
+            // 3. ENCONTRAR LA SALIDA MÁS LEJANA (BFS)
+            // Calculamos la distancia real caminando desde el inicio (0,0)
+            calculateDistances();
+            
+            // Buscar la celda con la distancia más alta
+            let maxDist = -1;
+            let furthestCell = grid[0];
+
+            for(let cell of grid) {
+                if (cell.distanceFromStart > maxDist) {
+                    maxDist = cell.distanceFromStart;
+                    furthestCell = cell;
+                }
+            }
+
+            // Asignar Posiciones
+            player = { col: 0, row: 0 };
+            goal = { col: furthestCell.c, row: furthestCell.r };
+            
+            // Actualizar UI distancia estimada
+            distDisp.innerText = "?"; // No mostramos la distancia real para no dar pistas
+
+            updateVisibility();
+            draw();
+        }
+
+        function getIndex(c, r) {
+            if (c < 0 || r < 0 || c >= cols || r >= rows) return -1;
+            return c + r * cols;
+        }
+
+        function getUnvisitedNeighbors(cell) {
+            let neighbors = [];
+            let moves = [
+                {dc:0, dr:-1}, {dc:1, dr:0}, {dc:0, dr:1}, {dc:-1, dr:0}
+            ];
+            
+            for(let m of moves) {
+                let idx = getIndex(cell.c + m.dc, cell.r + m.dr);
+                if (idx !== -1 && !grid[idx].visited) {
+                    neighbors.push(grid[idx]);
+                }
+            }
+            return neighbors;
+        }
+
+        function removeWalls(a, b) {
+            let dx = a.c - b.c;
+            if (dx === 1) { a.walls[3] = false; b.walls[1] = false; }
+            if (dx === -1) { a.walls[1] = false; b.walls[3] = false; }
+            
+            let dy = a.r - b.r;
+            if (dy === 1) { a.walls[0] = false; b.walls[2] = false; }
+            if (dy === -1) { a.walls[2] = false; b.walls[0] = false; }
+        }
+
+        // Algoritmo BFS Flood-Fill para encontrar distancias respetando paredes
+        function calculateDistances() {
+            // Reset distances
+            grid.forEach(c => c.distanceFromStart = -1);
+            
+            let queue = [];
+            let start = grid[0];
+            start.distanceFromStart = 0;
+            queue.push(start);
+
+            while(queue.length > 0) {
+                let current = queue.shift();
+                
+                // Revisar vecinos accesibles (sin pared)
+                // Top
+                if (!current.walls[0]) checkNeighborDist(current, 0, -1, queue);
+                // Right
+                if (!current.walls[1]) checkNeighborDist(current, 1, 0, queue);
+                // Bottom
+                if (!current.walls[2]) checkNeighborDist(current, 0, 1, queue);
+                // Left
+                if (!current.walls[3]) checkNeighborDist(current, -1, 0, queue);
+            }
+        }
+
+        function checkNeighborDist(parent, dc, dr, queue) {
+            let idx = getIndex(parent.c + dc, parent.r + dr);
+            if (idx !== -1) {
+                let neighbor = grid[idx];
+                if (neighbor.distanceFromStart === -1) {
+                    neighbor.distanceFromStart = parent.distanceFromStart + 1;
+                    queue.push(neighbor);
+                }
+            }
+        }
+
+        // Sistema de Visión "Hardcore"
+        function updateVisibility() {
+            // Apagar todo
+            grid.forEach(c => c.visible = false);
+
+            // Encender radio pequeño
+            let r = VISION_RADIUS;
+            for(let y = -Math.ceil(r); y <= Math.ceil(r); y++) {
+                for(let x = -Math.ceil(r); x <= Math.ceil(r); x++) {
+                    // Distancia circular
+                    if (Math.sqrt(x*x + y*y) <= r) {
+                        let idx = getIndex(player.col + x, player.row + y);
+                        if (idx !== -1) grid[idx].visible = true;
+                    }
+                }
+            }
+        }
+
+        function draw() {
+            // Fondo oscuro
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Dibujar celdas visibles
+            for (let i = 0; i < grid.length; i++) {
+                let cell = grid[i];
+                if (!cell.visible) continue;
+
+                let x = cell.c * size;
+                let y = cell.r * size;
+
+                // Suelo gris muy oscuro
+                ctx.fillStyle = "#111";
+                ctx.fillRect(x, y, size, size);
+
+                // Paredes en blanco
+                ctx.strokeStyle = "#fff";
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                if (cell.walls[0]) { ctx.moveTo(x, y); ctx.lineTo(x+size, y); }
+                if (cell.walls[1]) { ctx.moveTo(x+size, y); ctx.lineTo(x+size, y+size); }
+                if (cell.walls[2]) { ctx.moveTo(x+size, y+size); ctx.lineTo(x, y+size); }
+                if (cell.walls[3]) { ctx.moveTo(x, y+size); ctx.lineTo(x, y); }
+                ctx.stroke();
+            }
+
+            // Meta (Salida)
+            // Solo se dibuja si es visible
+            let goalIdx = getIndex(goal.col, goal.row);
+            if (grid[goalIdx].visible) {
+                let gx = goal.col * size + size * 0.25;
+                let gy = goal.row * size + size * 0.25;
+                ctx.fillStyle = "#fff"; // Salida blanca pura
+                ctx.fillRect(gx, gy, size*0.5, size*0.5);
+                
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = "#fff";
+                ctx.fillRect(gx, gy, size*0.5, size*0.5);
+                ctx.shadowBlur = 0;
+            }
+
+            // Jugador
+            let px = player.col * size + size * 0.5;
+            let py = player.row * size + size * 0.5;
+            
+            ctx.fillStyle = "#0f0"; // Jugador verde terminal pequeño
+            ctx.beginPath();
+            ctx.arc(px, py, size * 0.25, 0, Math.PI*2);
+            ctx.fill();
+        }
+
+        function move(dc, dr) {
+            if (!isGameActive) return;
+
+            let idx = getIndex(player.col, player.row);
+            let current = grid[idx];
+            
+            let canMove = false;
+            if (dr === -1 && !current.walls[0]) canMove = true;
+            if (dc === 1 && !current.walls[1]) canMove = true;
+            if (dr === 1 && !current.walls[2]) canMove = true;
+            if (dc === -1 && !current.walls[3]) canMove = true;
+
+            if (canMove) {
+                player.col += dc;
+                player.row += dr;
+                updateVisibility();
+                draw();
+
+                if (player.col === goal.col && player.row === goal.row) {
+                    isGameActive = false;
+                    overlay.classList.add('active');
+                }
+            }
+        }
+
+        // Inputs
+        window.addEventListener('keydown', (e) => {
+            if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) {
+                e.preventDefault();
+                if(e.key === "ArrowUp") move(0, -1);
+                if(e.key === "ArrowRight") move(1, 0);
+                if(e.key === "ArrowDown") move(0, 1);
+                if(e.key === "ArrowLeft") move(-1, 0);
+            }
+        });
+
+        // Touch Swipe
+        let tsX, tsY;
+        canvas.addEventListener('touchstart', (e) => {
+            tsX = e.changedTouches[0].screenX;
+            tsY = e.changedTouches[0].screenY;
+        }, {passive:false});
+        
+        canvas.addEventListener('touchend', (e) => {
+            let teX = e.changedTouches[0].screenX;
+            let teY = e.changedTouches[0].screenY;
+            let dx = teX - tsX;
+            let dy = teY - tsY;
+            if (Math.abs(dx) > Math.abs(dy)) {
+                if (Math.abs(dx) > 20) dx > 0 ? move(1,0) : move(-1,0);
+            } else {
+                if (Math.abs(dy) > 20) dy > 0 ? move(0,1) : move(0,-1);
+            }
+        }, {passive:false});
+
+        nextBtn.addEventListener('click', () => {
+            level++;
+            levelDisp.innerText = level;
+            init();
+        });
+
+        window.addEventListener('resize', () => { setTimeout(init, 200); });
+
+        init();
+
+    </script>
+</body>
+</html>
+    
+  </body>
+  
+</html>
